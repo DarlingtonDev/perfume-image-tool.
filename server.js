@@ -152,7 +152,8 @@ async function suggestCanonicalTitle(p) {
 
   throw lastError || new Error("Gemini could not generate a title.");
 }
-  app.get("/", (req, res) => {
+
+app.get("/", (req, res) => {
   res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -183,6 +184,9 @@ async function suggestCanonicalTitle(p) {
 <p id="prices" class="small"></p>
 <p id="status" role="status" aria-live="polite">Preparing product…</p>
 <p id="query" class="small"></p>
+<label class="small" style="display:flex;gap:8px;align-items:center;margin:8px 0">
+<input type="checkbox" id="useAI" style="width:auto;margin:0"> Use AI to suggest title
+</label>
 <label for="title"><b>Canonical product title</b></label>
 <input id="title" placeholder="AI suggestion will appear here">
 <div id="retryActions" class="hidden">
@@ -271,7 +275,7 @@ async function prepareCurrent() {
   el("name").textContent = p.name;
   el("prices").textContent = \`Reseller: \${p.reseller} | Retail: \${p.retail}\`;
   el("query").textContent = \`Google Images search: \${p.name}\`;
-  el("title").value = p.canonicalTitle || "";
+  el("title").value = el("useAI").checked ? (p.canonicalTitle || "") : p.name;
   el("results").innerHTML = "";
   el("retryActions").classList.add("hidden");
   el("retrySearchButton").classList.add("hidden");
@@ -281,9 +285,9 @@ async function prepareCurrent() {
   setStatus("Searching Google Images…");
 
   try {
-    const data = await post("/api/prepare", { id: currentId });
+    const data = await post("/api/prepare", { id: currentId, useAI: el("useAI").checked });
     await refresh();
-    el("title").value = data.title || p.canonicalTitle || "";
+    el("title").value = data.title || (el("useAI").checked ? (p.canonicalTitle || "") : p.name);
     renderResults(data.results || []);
 
     if (data.searchError) {
@@ -294,6 +298,8 @@ async function prepareCurrent() {
       setStatus("No Google Images results were found. You can retry the search or skip this product.");
       el("retryActions").classList.remove("hidden");
       el("retrySearchButton").classList.remove("hidden");
+    } else if (!el("useAI").checked) {
+      setStatus("Images are ready. The title is your typed name; edit it if needed, then choose the correct image.");
     } else if (data.titleError) {
       setStatus("Images are ready, but the AI title could not be generated: " + data.titleError + "\\nYou can enter the title yourself or retry AI.");
       el("retryActions").classList.remove("hidden");
@@ -365,6 +371,7 @@ async function retrySearch() {
 
 async function retryTitleIfMissing() {
   const p = products.find(item => item.id === currentId);
+  if (!el("useAI").checked) { el("title").value = p?.name || ""; return; }
   if (p?.canonicalTitle) return;
   await retryTitle();
 }
@@ -479,6 +486,20 @@ async function resume() {
   }
 }
 
+el("useAI").checked = localStorage.getItem("useAI") !== "false";
+el("useAI").addEventListener("change", async () => {
+  localStorage.setItem("useAI", el("useAI").checked);
+  const p = products.find(item => item.id === currentId);
+  if (!p || busy) return;
+  el("retryActions").classList.add("hidden");
+  if (el("useAI").checked) {
+    await retryTitle();
+  } else {
+    el("title").value = p.name;
+    setStatus("AI off. Using your typed name as the title.");
+  }
+});
+
 resume().catch(error => setStatus(error.message));
 </script>
 </body>
@@ -522,6 +543,7 @@ app.post("/api/prepare", async (req, res) => {
   if (!p) return res.status(404).json({ error: "Product not found." });
   if (p.status !== "pending") return res.status(400).json({ error: "This product is already completed." });
 
+  const useAI = req.body.useAI !== false;
   let searchError = "";
   let titleError = "";
 
@@ -534,7 +556,7 @@ app.post("/api/prepare", async (req, res) => {
     }
   }
 
-  if (!searchError && p.results.length && !p.canonicalTitle) {
+  if (useAI && !searchError && p.results.length && !p.canonicalTitle) {
     try {
       p.canonicalTitle = await suggestCanonicalTitle(p);
       await saveState(state);
@@ -543,7 +565,12 @@ app.post("/api/prepare", async (req, res) => {
     }
   }
 
-  res.json({ results: p.results || [], title: p.canonicalTitle || "", searchError, titleError });
+  res.json({
+    results: p.results || [],
+    title: useAI ? (p.canonicalTitle || "") : p.name,
+    searchError,
+    titleError
+  });
 });
 
 app.post("/api/retry-search", async (req, res) => {
